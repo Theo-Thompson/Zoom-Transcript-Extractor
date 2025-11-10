@@ -16,9 +16,10 @@ class Config:
     
     def __init__(self):
         """Initialize configuration and validate required credentials."""
-        self.account_id = os.getenv('ZOOM_ACCOUNT_ID')
         self.client_id = os.getenv('ZOOM_CLIENT_ID')
         self.client_secret = os.getenv('ZOOM_CLIENT_SECRET')
+        self.redirect_uri = os.getenv('ZOOM_REDIRECT_URI', 'http://localhost:8080/callback')
+        self.default_output_dir = os.getenv('DEFAULT_OUTPUT_DIR', '')
         
         self._validate_credentials()
     
@@ -26,8 +27,6 @@ class Config:
         """Validate that all required credentials are present."""
         missing = []
         
-        if not self.account_id:
-            missing.append('ZOOM_ACCOUNT_ID')
         if not self.client_id:
             missing.append('ZOOM_CLIENT_ID')
         if not self.client_secret:
@@ -37,18 +36,21 @@ class Config:
             print("ERROR: Missing required Zoom API credentials!")
             print(f"Missing environment variables: {', '.join(missing)}")
             print("\nPlease create a .env file in the project root with your Zoom API credentials.")
-            print("You can copy .env.example to .env and fill in your credentials.")
+            print("You can copy env.template to .env and fill in your credentials.")
             print("\nTo get Zoom API credentials:")
             print("1. Go to https://marketplace.zoom.us/develop/create")
-            print("2. Create a Server-to-Server OAuth app")
-            print("3. Copy the Account ID, Client ID, and Client Secret")
+            print("2. Create a General OAuth app (not Server-to-Server)")
+            print("3. Set Redirect URL to: http://localhost:8080/callback")
+            print("4. Add the 'recording:read' scope")
+            print("5. Copy the Client ID and Client Secret")
             sys.exit(1)
     
     def get_credentials(self):
         """Return credentials as a dictionary."""
         return {
-            'account_id': self.account_id,
             'client_id': self.client_id,
-            'client_secret': self.client_secret
+            'client_secret': self.client_secret,
+            'redirect_uri': self.redirect_uri,
+            'default_output_dir': self.default_output_dir
         }
 

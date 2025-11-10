@@ -14,9 +14,12 @@ from zoom_api import ZoomAPIClient
 from transcript_converter import TranscriptConverter
 
 
-def get_destination_directory() -> Path:
+def get_destination_directory(default_dir: str = "") -> Path:
     """
     Prompt user for destination directory and validate it.
+    
+    Args:
+        default_dir: Default directory path from config
     
     Returns:
         Path object for the destination directory
@@ -24,8 +27,29 @@ def get_destination_directory() -> Path:
     print("\n" + "="*60)
     print("Zoom Transcript Extractor")
     print("="*60)
+    
+    # If default directory is set, use it
+    if default_dir:
+        default_path = Path(default_dir).expanduser().resolve()
+        print(f"\nUsing default output directory: {default_path}")
+        
+        # Create if it doesn't exist
+        if not default_path.exists():
+            try:
+                default_path.mkdir(parents=True, exist_ok=True)
+                print(f"Created directory: {default_path}")
+            except Exception as e:
+                print(f"Warning: Could not create default directory: {str(e)}")
+                print("Falling back to manual entry...")
+                default_dir = ""  # Fall through to manual entry
+        
+        if default_dir:  # If still set, return it
+            return default_path
+    
     print("\nWhere would you like to save the transcript files?")
     print("(Enter the full path to the destination directory)")
+    if default_dir == "":
+        print("(Tip: Set DEFAULT_OUTPUT_DIR in .env to skip this prompt)")
     
     while True:
         user_input = input("\nDestination path: ").strip()
@@ -86,41 +110,52 @@ def setup_output_directories(base_path: Path) -> tuple:
     return markdown_path, vtt_path
 
 
-def get_existing_recording_ids(markdown_path: Path) -> set:
+def get_existing_recordings(markdown_path: Path) -> set:
     """
-    Extract recording IDs from existing markdown files.
+    Extract recording metadata from existing markdown files.
     
     Args:
         markdown_path: Path to markdown directory
     
     Returns:
-        Set of recording IDs that have been downloaded
+        Set of tuples (topic, date, duration) for existing recordings
     """
-    existing_ids = set()
+    existing_recordings = set()
     
     try:
         for md_file in markdown_path.glob("*.md"):
-            # Read file and look for Recording ID
+            # Read file and extract metadata
             try:
                 with open(md_file, 'r', encoding='utf-8') as f:
                     content = f.read()
-                    # Look for "**Recording ID:** <id>"
+                    
                     import re
-                    match = re.search(r'\*\*Recording ID:\*\*\s+(.+)', content)
-                    if match:
-                        recording_id = match.group(1).strip()
-                        existing_ids.add(recording_id)
+                    # Extract topic (first heading)
+                    topic_match = re.search(r'^#\s+(.+)$', content, re.MULTILINE)
+                    topic = topic_match.group(1).strip() if topic_match else None
+                    
+                    # Extract date
+                    date_match = re.search(r'\*\*Date:\*\*\s+(.+)', content)
+                    date = date_match.group(1).strip() if date_match else None
+                    
+                    # Extract duration
+                    duration_match = re.search(r'\*\*Duration:\*\*\s+(.+)', content)
+                    duration = duration_match.group(1).strip() if duration_match else None
+                    
+                    if topic and date and duration:
+                        # Create a unique identifier tuple
+                        existing_recordings.add((topic, date, duration))
             except Exception as e:
                 print(f"Warning: Could not read {md_file}: {str(e)}")
     
     except Exception as e:
         print(f"Warning: Error scanning existing files: {str(e)}")
     
-    return existing_ids
+    return existing_recordings
 
 
 def process_recordings(client: ZoomAPIClient, recordings: list, 
-                       existing_ids: set, markdown_path: Path, 
+                       existing_recordings: set, markdown_path: Path, 
                        vtt_path: Path) -> int:
     """
     Process and download new recordings.
@@ -128,7 +163,7 @@ def process_recordings(client: ZoomAPIClient, recordings: list,
     Args:
         client: ZoomAPIClient instance
         recordings: List of recording objects
-        existing_ids: Set of already downloaded recording IDs
+        existing_recordings: Set of tuples (topic, date, duration) for existing recordings
         markdown_path: Path to save markdown files
         vtt_path: Path to save VTT files
     
@@ -140,10 +175,22 @@ def process_recordings(client: ZoomAPIClient, recordings: list,
     for meeting in recordings:
         # Extract metadata
         metadata = client.extract_meeting_metadata(meeting)
-        recording_id = metadata['recording_id']
         
-        # Skip if already downloaded
-        if recording_id in existing_ids:
+        # Create identifier for this recording
+        topic = metadata['topic']
+        start_time = metadata['start_time']
+        duration = metadata['duration']
+        
+        # Format duration to match what's in the markdown file
+        from transcript_converter import TranscriptConverter
+        duration_str = TranscriptConverter.format_duration(duration)
+        
+        # Create comparison tuple
+        recording_signature = (topic, start_time, duration_str)
+        
+        # Skip if already downloaded (compare by topic, date, and duration)
+        if recording_signature in existing_recordings:
+            print(f"\nSkipping '{topic}' - already downloaded")
             continue
         
         # Find transcript files
@@ -203,27 +250,27 @@ def main():
         config = Config()
         credentials = config.get_credentials()
         
-        # Get destination directory from user
-        dest_path = get_destination_directory()
+        # Get destination directory (use default if set)
+        dest_path = get_destination_directory(credentials.get('default_output_dir', ''))
         
         # Setup output directories
         markdown_path, vtt_path = setup_output_directories(dest_path)
         
-        # Get existing recording IDs
+        # Get existing recordings by comparing topic, date, and duration
         print("\nScanning for existing transcripts...")
-        existing_ids = get_existing_recording_ids(markdown_path)
-        print(f"Found {len(existing_ids)} existing recording(s)")
+        existing_recordings = get_existing_recordings(markdown_path)
+        print(f"Found {len(existing_recordings)} existing recording(s)")
         
         # Initialize Zoom API client
         print("\nConnecting to Zoom API...")
         client = ZoomAPIClient(
-            credentials['account_id'],
             credentials['client_id'],
-            credentials['client_secret']
+            credentials['client_secret'],
+            credentials['redirect_uri']
         )
         
         # Fetch cloud recordings
-        print("Fetching cloud recordings...")
+        print("\nFetching cloud recordings from your account...")
         recordings = client.get_cloud_recordings()
         print(f"Found {len(recordings)} total recording(s) in Zoom")
         
@@ -239,7 +286,7 @@ def main():
         new_count = process_recordings(
             client, 
             recordings, 
-            existing_ids, 
+            existing_recordings, 
             markdown_path, 
             vtt_path
         )
@@ -249,7 +296,7 @@ def main():
         print("Summary")
         print("=" * 60)
         print(f"Total recordings in Zoom: {len(recordings)}")
-        print(f"Already downloaded: {len(existing_ids)}")
+        print(f"Already downloaded: {len(existing_recordings)}")
         print(f"Newly downloaded: {new_count}")
         print(f"\nFiles saved to:")
         print(f"  {dest_path}")

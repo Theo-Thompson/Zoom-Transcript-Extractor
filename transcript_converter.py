@@ -4,8 +4,7 @@ Handles transcript formatting with timestamps and speaker names.
 """
 
 import re
-import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Dict, List
 import webvtt
 
